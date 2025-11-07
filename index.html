@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="es" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aplicación de Lista de Tareas (Activo de Software)</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Aplicar la fuente "Inter" como predeterminada */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        
+        /* Estilo personalizado para el ícono de eliminación */
+        .delete-icon {
+            width: 1.25rem; /* 20px */
+            height: 1.25rem; /* 20px */
+            color: #9ca3af; /* text-gray-400 */
+            transition: color 0.15s ease-in-out;
+        }
+        .delete-icon:hover {
+            color: #ef4444; /* text-red-500 */
+        }
+    </style>
+</head>
+<body class="bg-gray-50 h-full flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
+
+    <div class="container mx-auto max-w-lg w-full p-8 bg-white rounded-xl shadow-lg space-y-6">
+        
+        <div class="text-center">
+            <h1 class="text-3xl font-bold text-gray-900 tracking-tight">
+                Mi Aplicación de Tareas
+            </h1>
+            <p class="mt-2 text-sm text-gray-500">
+                Este es el "Activo de Software" para el análisis de riesgos.
+            </p>
+        </div>
+
+        <form id="task-form" class="flex gap-3">
+            <input 
+                type="text" 
+                id="task-input" 
+                placeholder="Escribe una nueva tarea..." 
+                class="flex-grow w-full px-4 py-3 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                required
+            >
+            <button 
+                type="submit" 
+                class="inline-flex items-center justify-center px-6 py-3 border border-transparent text-sm font-semibold rounded-lg text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-all duration-200"
+            >
+                Agregar
+            </button>
+        </form>
+
+        <div class="border border-gray-200 rounded-lg bg-white overflow-hidden">
+            <ul id="task-list" class="divide-y divide-gray-200">
+                <li id="loading-tasks" class="p-4 text-center text-gray-500">Cargando tareas...</li>
+                
+                </ul>
+        </div>
+        
+        <div class="mt-4 text-center text-xs text-gray-400">
+            <p>App ID: <span id="app-id-display">...</span> | User ID: <span id="user-id-display">...</span></p>
+        </div>
+    </div>
+
+    <script type="module">
+        // Importar funciones de Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            signInWithCustomToken, 
+            onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            collection, 
+            addDoc, 
+            query, 
+            onSnapshot, 
+            deleteDoc, 
+            doc,
+            setLogLevel,
+            orderBy
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Configuración de Firebase ---
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        document.getElementById('app-id-display').textContent = appId;
+        
+        let app, auth, db;
+        let userId; 
+        let tasksCollectionRef; 
+
+        try {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+            setLogLevel('Debug');
+            console.log("Firebase inicializado correctamente.");
+        } catch (e) {
+            console.error("Error inicializando Firebase:", e);
+            document.getElementById('loading-tasks').textContent = "Error al conectar con la base de datos.";
+        }
+
+        // Elementos del DOM
+        const taskForm = document.getElementById('task-form');
+        const taskInput = document.getElementById('task-input');
+        const taskList = document.getElementById('task-list');
+
+        // --- Autenticación ---
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                userId = user.uid;
+                document.getElementById('user-id-display').textContent = userId.substring(0, 10) + "..."; // Acortar para UI
+                console.log("Usuario autenticado:", userId);
+
+                const collectionPath = `artifacts/${appId}/users/${userId}/tasks`;
+                tasksCollectionRef = collection(db, collectionPath);
+                
+                listenForTasks();
+            } else {
+                console.log("No hay usuario, intentando autenticar...");
+                authenticate();
+            }
+        });
+
+        async function authenticate() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (e) {
+                console.error("Error de autenticación:", e);
+            }
+        }
+        
+        // --- Lógica de Firestore ---
+
+        // 1. Escuchar cambios en las tareas (Ordenadas por fecha)
+        function listenForTasks() {
+            if (!tasksCollectionRef) return;
+
+            // Ordenar por fecha de creación, descendente (nuevas primero)
+            const q = query(tasksCollectionRef, orderBy("createdAt", "desc"));
+            
+            onSnapshot(q, (snapshot) => {
+                console.log("Datos de tareas recibidos:", snapshot.size);
+                taskList.innerHTML = ''; // Limpiar lista actual
+                
+                if (snapshot.empty) {
+                    // Mostrar estado vacío
+                    taskList.innerHTML = `
+                        <li class="p-6 text-center text-gray-500">
+                            <svg class="mx-auto h-12 w-12 text-gray-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <h3 class="mt-2 text-sm font-medium text-gray-900">No hay tareas</h3>
+                            <p class="mt-1 text-sm text-gray-500">¡Agrega una nueva para comenzar!</p>
+                        </li>
+                    `;
+                } else {
+                    snapshot.docs.forEach((doc) => {
+                        renderTask(doc);
+                    });
+                }
+            }, (error) => {
+                console.error("Error escuchando tareas:", error);
+                taskList.innerHTML = '<li class="p-4 text-center text-red-500">Error al cargar tareas.</li>';
+            });
+        }
+
+        // 2. Renderizar una tarea en la lista (¡con el nuevo diseño!)
+        function renderTask(doc) {
+            const task = doc.data();
+            const taskId = doc.id;
+
+            const li = document.createElement('li');
+            li.className = 'flex justify-between items-center p-4 hover:bg-gray-50 transition-colors duration-150';
+            li.setAttribute('data-id', taskId);
+
+            const text = document.createElement('p');
+            text.className = "text-gray-800 break-words";
+            text.textContent = task.title; // Sanitización simple
+
+            const deleteButton = document.createElement('button');
+            deleteButton.className = 'delete-btn flex-shrink-0';
+            deleteButton.setAttribute('title', 'Eliminar tarea');
+            
+            // Ícono SVG de "X"
+            deleteButton.innerHTML = `
+                <svg class="delete-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+            `;
+            
+            deleteButton.addEventListener('click', async () => {
+                await deleteTask(taskId);
+            });
+
+            li.appendChild(text);
+            li.appendChild(deleteButton);
+            taskList.appendChild(li);
+        }
+
+        // 3. Agregar una nueva tarea
+        async function addTask(e) {
+            e.preventDefault();
+            const title = taskInput.value.trim();
+
+            if (title && tasksCollectionRef) {
+                try {
+                    await addDoc(tasksCollectionRef, {
+                        title: title,
+                        createdAt: new Date()
+                    });
+                    console.log("Tarea agregada:", title);
+                    taskInput.value = ''; // Limpiar input
+                } catch (error) {
+                    console.error("Error agregando tarea: ", error);
+                }
+            }
+        }
+
+        // 4. Eliminar una tarea
+        async function deleteTask(taskId) {
+            if (!tasksCollectionRef) return;
+            try {
+                const taskDocRef = doc(db, tasksCollectionRef.path, taskId);
+                await deleteDoc(taskDocRef);
+                console.log("Tarea eliminada:", taskId);
+            } catch (error) {
+                console.error("Error eliminando tarea: ", error);
+            }
+        }
+
+        // --- Asignar Event Listeners ---
+        taskForm.addEventListener('submit', addTask);
+        
+        // Iniciar autenticación
+        if (!auth.currentUser) {
+            authenticate();
+        }
+
+    </script>
+</body>
+</html>
